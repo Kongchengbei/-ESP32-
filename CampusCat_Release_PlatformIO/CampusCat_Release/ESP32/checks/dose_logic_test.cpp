@@ -54,9 +54,44 @@ int main() {
   assert(!window.check(false,2500,700));
   assert(!window.check(true,UINT32_MAX-500,700));
   assert(window.check(true,199,700));
-  assert(!newCatVisit(false,true,true,2000,1600));
-  assert(!newCatVisit(true,true,false,2000,1600));
-  assert(!newCatVisit(true,false,true,2000,1600));
-  assert(!newCatVisit(true,true,true,1599,1600));
-  assert(newCatVisit(true,true,true,1600,1600));
+  CatVisitGate visit;
+  const auto frame=[&visit](bool cat,uint32_t now) { visit.frame(cat,now,1600,700,1200); };
+  frame(true,1000);
+  assert(!visit.take(1000,1200));
+  assert(!visit.take(2199,1200)); // One CAT frame cannot qualify by waiting.
+  frame(true,2200); // Offline gap restarts confirmation.
+  frame(true,3000);
+  frame(false,3700); // An intervening NO_CAT restarts confirmation.
+  frame(true,3800);
+  frame(true,4600);
+  assert(!visit.take(5400,1200)); // Need a new CAT frame to finish the hold.
+  frame(true,5400);
+  assert(visit.take(5400,1200)); // First cat need not leave before feeding.
+  frame(true,6200);
+  frame(true,7000);
+  frame(true,7800);
+  assert(!visit.take(7800,1200)); // Same cat cannot trigger another cycle.
+  visit.resetWindow(); // Sensor recovery must not release the consumed latch.
+  frame(true,9000);
+  frame(true,9800);
+  frame(true,10600);
+  assert(!visit.take(10600,1200));
+  frame(false,11000);
+  frame(false,12200); // Missing link cannot count as a continuous clear scene.
+  assert(!visit.armed);
+  frame(false,12900);
+  assert(visit.armed);
+  frame(true,13000);
+  frame(true,13800);
+  frame(true,14600);
+  assert(visit.take(14600,1200));
+  // All confirmation and rearm windows also span millis() rollover.
+  CatVisitGate wrap;
+  wrap.frame(true,UINT32_MAX-1000,1600,700,1200);
+  wrap.frame(true,UINT32_MAX-200,1600,700,1200);
+  wrap.frame(true,599,1600,700,1200);
+  assert(wrap.take(599,1200));
+  wrap.frame(false,700,1600,700,1200);
+  wrap.frame(false,1400,1600,700,1200);
+  assert(wrap.armed);
 }

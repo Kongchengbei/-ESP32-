@@ -31,8 +31,12 @@ int main() {
   for(int i=0;i<4;++i) { now+=100; read(scale,100000); assert(!scale.fresh()); }
   now+=100; read(scale,100000);
   assert(scale.fresh() && scale.mean()==100000);
-  // Startup's unset calibration must never be treated as valid grams.
-  assert(!scale.calibrated() && isnan(scale.mass()) && !scale.stable(1));
+  // The acquisition check also works after the user fills in a valid calibration.
+  if(validScaleCalibration(DISPENSE_ZERO_RAW,DISPENSE_COUNTS_PER_G)) {
+    assert(scale.calibrated() && isfinite(scale.mass()) && scale.stable(1));
+  } else {
+    assert(!scale.calibrated() && isnan(scale.mass()) && !scale.stable(1));
+  }
   ready=false; bits=clocks=0; scale.poll();
   assert(bits==0 && clocks==0);
   now+=450; assert(!scale.fresh());
