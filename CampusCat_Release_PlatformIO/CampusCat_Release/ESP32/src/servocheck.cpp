@@ -1,7 +1,7 @@
 #include "servo_pwm.h"
 
 // The fallback positions are for an unloaded servo ONLY, not the mounted mechanism.
-constexpr uint16_t BENCH_CLOSE=1200, BENCH_OPEN=1800, MID_US=1500;
+constexpr uint16_t BENCH_CLOSE=1200, BENCH_OPEN=1800, MID_US=1200;
 constexpr uint16_t TICK_MS=1250;
 bool active=false, cycling=false;
 uint16_t pos=MID_US;
@@ -49,7 +49,7 @@ void loop() {
     else if(c=='+' || c=='-' || c=='[' || c==']') {
       const int delta=c=='+'?100:c=='-'?-100:c=='['?-25:25;
       const int next=int(pos)+delta;
-      if(next<1100 || next>1900) Serial.println("JOG LIMIT 1100-1900 us");
+      if(next<100 || next>1900) Serial.println("JOG LIMIT 1100-1900 us");
       else moveTo(uint16_t(next),"JOG");
     }
 #endif

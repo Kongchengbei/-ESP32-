@@ -3,7 +3,6 @@
 #include "hx_bowl.h"
 #include "visit_logic.h"
 #include <Adafruit_SSD1306.h>
-#include <Preferences.h>
 #include <driver/uart.h>
 #include <esp_timer.h>
 #include <string.h>
@@ -19,17 +18,16 @@ enum class State
 };
 State state = State::SelfTest;
 HxBowl bowlScale;
-Preferences budget;
 Adafruit_SSD1306 oled(128, 64, &Wire, -1);
 esp_timer_handle_t closeTimer = nullptr;
-bool oledOk = false, storeOk = false, pwmActive = false, cooling = false;
+bool oledOk = false, pwmActive = false, cooling = false;
+bool collectingSettledSamples = false;
 CatVisitGate visit;
 ClearWindow clearWindow;
 StableWeightWindow weighWindow;
 uint32_t entered = 0, lastDose = 0, lastLog = 0;
-uint32_t reserved = 0;
 uint8_t batches = 0;
-float totalBase = 0, batchBase = 0;
+float totalBase = 0, batchBase = 0, doseGain = 0;
 
 // Keep the proven Arduino UART2 RX path; TX is not mapped under the pinned core.
 constexpr uart_port_t K210_UART = UART_NUM_2;
@@ -124,7 +122,10 @@ const char *stateName()
 		return "FAULT";
 	}
 }
-void closeCallback(void *) { writeServoUs(CLOSE_US); } // only created for a configured gate
+void closeCallback(void *) 
+	{ 
+		writeServoUs(CLOSE_US); 
+	} // only created for a configured gate
 void closeGate()
 {
 	if (pwmActive)
@@ -154,7 +155,7 @@ bool feedingSensorsOk()
 bool goodGateConfig()
 {
 	return validUs(CLOSE_US) && validUs(OPEN_US) && abs(int(CLOSE_US) - int(OPEN_US)) >= 100 &&
-		   GATE_OPEN_MS >= 100 && GATE_OPEN_MS <= 650;
+		   GATE_OPEN_MS >= 100 && GATE_OPEN_MS <= 1000;
 }
 bool roomInBowl(float added)
 {
@@ -163,15 +164,21 @@ bool roomInBowl(float added)
 }
 void openBatch()
 {
-	const float remaining = batches ? fmaxf(0.0f, TARGET_G - (bowlScale.mass() - totalBase)) : TARGET_G;
-	if (!feedingSensorsOk() || !stableBowl() || !roomInBowl(remaining + DOSE_MARGIN_G))
+	// Initial bowl range was checked by authorizeDose. Retain the upper limit on every pulse.
+	const float bowl = bowlScale.mass();
+	if (!feedingSensorsOk() || !stableBowl() || !isfinite(bowl) || bowl + DOSE_MARGIN_G > BOWL_MAX_G)
 	{
 		fault("INTERLOCK_BEFORE_OPEN");
 		return;
 	}
-	batchBase = bowlScale.mass();
+	batchBase = bowl;
 	if (batches == 0)
+	{
 		totalBase = batchBase;
+		doseGain = 0;
+		cooling = true;
+		lastDose = millis();
+	}
 	++batches;
 	enter(State::Open);
 	writeServoUs(OPEN_US);
@@ -184,7 +191,6 @@ void openBatch()
 }
 void authorizeDose()
 {
-	const uint32_t charge = uint32_t((TARGET_G + DOSE_MARGIN_G) * 10.0f + 0.5f);
 	if (!roomInBowl(TARGET_G + DOSE_MARGIN_G))
 	{
 		Serial.println("DENY BOWL_REMAINDER");
@@ -193,26 +199,17 @@ void authorizeDose()
 	}
 	if (!ENABLE_GATE)
 	{
-		Serial.println("DRY_RUN: would dispense; servo signal remains OFF");
+		Serial.printf("DRY_RUN: would dispense target=%.1fg in batches; servo signal remains OFF\n", TARGET_G);
 		enter(State::Idle);
 		return;
 	}
-	if (!storeOk || reserved > BENCH_BUDGET_TENTHS || charge > BENCH_BUDGET_TENTHS - reserved ||
-		(cooling && age(lastDose) < COOLDOWN_MS))
+	const uint32_t elapsed = age(lastDose);
+	if (cooling && elapsed < COOLDOWN_MS)
 	{
-		Serial.println("DENY BENCH_BUDGET_OR_COOLDOWN");
+		Serial.printf("DENY COOLDOWN remaining_ms=%lu\n", (unsigned long)(COOLDOWN_MS - elapsed));
 		enter(State::Idle);
 		return;
 	}
-	const uint32_t next = reserved + charge;
-	if (budget.putUInt("reserve", next) != sizeof(next))
-	{
-		fault("NVS_WRITE");
-		return;
-	}
-	reserved = next;
-	cooling = true;
-	lastDose = millis();
 	batches = 0;
 	openBatch();
 }
@@ -230,8 +227,8 @@ const char *waitReason()
 	{
 		if (!goodGateConfig())
 			return "GATE_CALIBRATION";
-		if (!pwmActive || !closeTimer || !storeOk)
-			return "GATE_TIMER_OR_NVS";
+		if (!pwmActive || !closeTimer)
+			return "GATE_TIMER";
 	}
 	return nullptr;
 }
@@ -254,13 +251,12 @@ void setup()
 	Wire.beginTransmission(OLED_ADDRESS);
 	if (Wire.endTransmission() == 0)
 		oledOk = oled.begin(SSD1306_SWITCHCAPVCC, OLED_ADDRESS, false, false);
-	storeOk = budget.begin("catfs90v1", false);
-	if (storeOk)
-	{
-		reserved = budget.getUInt("reserve", 0);
-		cooling = reserved != 0;
-		lastDose = millis();
-	}
+	// EN, power-on and upload resets start a new session without a cooldown wait.
+	// The old cumulative bench budget is unused; TARGET_G is this dose's bowl gain.
+	cooling = false;
+	lastDose = 0;
+	batches = 0;
+	doseGain = 0;
 	if (ENABLE_GATE && goodGateConfig() && pwmActive)
 	{
 		esp_timer_create_args_t args = {};
@@ -270,11 +266,14 @@ void setup()
 			closeTimer = nullptr;
 	}
 	enter(State::SelfTest);
-	Serial.printf("CAMPUSCAT RELEASE: trigger=K210 OLED=%d AutoGate=%d NVS=%d\n",
-				  oledOk, ENABLE_GATE, storeOk);
+	Serial.printf("CAMPUSCAT RELEASE: trigger=K210 OLED=%d AutoGate=%d\n",
+				  oledOk, ENABLE_GATE);
 	Serial.printf("AUTO START; monitor is optional; CAT_HOLD=%u ms CAM_RX=%s; ToF unused\n",
 				  unsigned(CAT_HOLD_MS), cameraUartOk ? "OK" : "ERROR");
 	Serial.println("SCALE: bowl D17 only (raw_dispense / DISPENSE_* calibration); D16 unused; direct bowl gain");
+	Serial.printf("DOSE: target=%.1fg bowl gain; batch=%u ms; max_batches=%u; no cumulative budget\n",
+				  TARGET_G, unsigned(GATE_OPEN_MS), unsigned(MAX_BATCHES));
+	Serial.println("SESSION: reset on boot; cooldown starts with first batch");
 	if (pwmInitFault)
 		fault("PWM_INIT");
 }
@@ -284,6 +283,7 @@ void loop()
 	{
 		closeGate();
 		bowlScale.resetWindow();
+		collectingSettledSamples = false;
 		enter(State::Settle);
 		Serial.printf("GATE_CLOSE pulse=%u us\n", unsigned(CLOSE_US));
 	}
@@ -345,20 +345,29 @@ void loop()
 		// Flush pre-close samples, wait for falling food, then require a stable interval.
 		if (age(entered) < BOWL_SETTLE_MIN_MS)
 			break;
+		if (!collectingSettledSamples)
+		{
+			// Discard all samples from the settling interval, including impact peaks.
+			bowlScale.resetWindow();
+			weighWindow.reset();
+			collectingSettledSamples = true;
+			break;
+		}
 		if (!stableWeightReady())
 			break;
 		{
 			const float reading = bowlScale.mass();
 			const float batch = reading - batchBase;
 			const float total = reading - totalBase;
+			doseGain = total; // Report only settled measurements, never in-flight peaks.
 			Serial.printf("BATCH %u added=%.2fg total=%.2fg\n", batches, batch, total);
-			switch (batchResult(batch, total, TARGET_G, MIN_BATCH_G))
+			switch (batchResult(total, TARGET_G, batches, MAX_BATCHES))
 			{
-			case BatchResult::WrongDirection:
-				fault("WRONG_WEIGHT_DIRECTION");
+			case BatchResult::Invalid:
+				fault("UNRELIABLE_BOWL_NO_TOPUP");
 				break;
-			case BatchResult::NoFlow:
-				fault("NO_FLOW");
+			case BatchResult::Limit:
+				fault("BATCH_LIMIT");
 				break;
 			case BatchResult::Complete:
 				Serial.printf("%s bowl_gain=%.2fg target=%.2fg; no more pulses\n",
@@ -366,10 +375,7 @@ void loop()
 				enter(State::Idle);
 				break;
 			case BatchResult::Continue:
-				if (batches >= MAX_BATCHES)
-					fault("BATCH_LIMIT");
-				else
-					openBatch();
+				openBatch();
 				break;
 			}
 		}
@@ -380,9 +386,9 @@ void loop()
 	if (state != State::Open && age(lastLog) >= 900)
 	{
 		lastLog = millis();
-		Serial.printf("%s HX=%u raw_dispense=%ld bowl_D17=%.2fg reserved=%.1fg K210=%s visit=%s\n",
+		Serial.printf("%s HX=%u raw_dispense=%ld bowl_D17=%.2fg dose=%.2f/%.1fg batch=%u K210=%s visit=%s\n",
 					  stateName(), bowlScale.fresh(),
-					  (long)bowlScale.mean(), bowlScale.mass(), reserved / 10.0f,
+					  (long)bowlScale.mean(), bowlScale.mass(), doseGain, TARGET_G, unsigned(batches),
 					  !cameraOnline() ? "OFFLINE" : (cameraCat ? "CAT" : "NO_CAT"),
 					  visit.armed ? "ARMED" : "WAIT_NO_CAT");
 		if (!bowlScale.fresh())
@@ -403,6 +409,7 @@ void loop()
 			oled.println(stateName());
 			oled.printf("K210 %s\n", !cameraOnline() ? "OFFLINE" : (cameraCat ? "CAT" : "NO_CAT"));
 			oled.printf("Bowl(D17) %.1fg\n", bowlScale.mass());
+			oled.printf("Dose %.1f/%.0fg\n", doseGain, TARGET_G);
 			oled.display();
 		}
 	}

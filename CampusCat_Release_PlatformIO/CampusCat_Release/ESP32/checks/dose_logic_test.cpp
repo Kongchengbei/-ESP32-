@@ -6,30 +6,36 @@ int main() {
   assert(delivered(WeighMode::CatchGain,10,13)==3);
   assert(delivered(WeighMode::HopperLoss,100,97)==3);
   assert(delivered(WeighMode::HopperLoss,97,100)==-3);
-  assert(batchResult(1,1,3,0.25f)==BatchResult::Continue);
-  assert(batchResult(1,3,3,0.25f)==BatchResult::Complete);
-  assert(batchResult(1,4,3,0.25f)==BatchResult::Complete);
-  assert(batchResult(2,4.1f,3,0.25f)==BatchResult::Complete);
-  assert(batchResult(0,1,3,0.25f)==BatchResult::NoFlow);
-  assert(batchResult(-1,1,3,0.25f)==BatchResult::WrongDirection);
-  assert(batchResult(0.1f,3.1f,3,0.25f)==BatchResult::Complete);
-  assert(batchResult(INFINITY,3,3,0.25f)==BatchResult::WrongDirection);
-  assert(batchResult(1,-1,3,0.25f)==BatchResult::WrongDirection);
-  // Existing food must not count as newly delivered food; compare against the same visit baseline.
-  const float baseline=8;
-  assert(batchResult(9-baseline,9-baseline,3,0.25f)==BatchResult::Continue);
-  assert(batchResult(11-9,11-baseline,3,0.25f)==BatchResult::Complete);
-  // Unreliable or eaten/removed food cannot authorize a top-up.
-  assert(batchResult(0,2,3,0.25f)!=BatchResult::Continue);
-  assert(batchResult(-1,2,3,0.25f)!=BatchResult::Continue);
+  // A zero, negative or small settled change still allows another pulse.
+  assert(batchResult(-1.04f,12,1,8)==BatchResult::Continue);
+  assert(batchResult(0,12,2,8)==BatchResult::Continue);
+  assert(batchResult(0.1f,12,3,8)==BatchResult::Continue);
+  assert(batchResult(11.99f,12,7,8)==BatchResult::Continue);
+  assert(batchResult(11.99f,12,8,8)==BatchResult::Limit);
+  assert(batchResult(12,12,8,8)==BatchResult::Complete);
+  assert(batchResult(INFINITY,12,1,8)==BatchResult::Invalid);
+  assert(batchResult(NAN,12,1,8)==BatchResult::Invalid);
+  // Existing food does not count. A stalled batch or a dip below the last
+  // reading must not reset the baseline or double-count the next gain.
+  const float bowlStart=8;
+  const float weights[]={12,12,11,17,20};
+  for(uint8_t i=0;i<5;++i)
+    assert(batchResult(weights[i]-bowlStart,12,i+1,8)==
+           (i==4 ? BatchResult::Complete : BatchResult::Continue));
+  assert(batchResult(22-bowlStart,12,1,8)==BatchResult::Complete);
+  // A brief impact peak cannot finish the required stable hold.
+  StableWeightWindow impact;
+  assert(!impact.check(true,35,1000,700,1));
+  assert(!impact.check(true,17,1100,700,1));
+  assert(!impact.check(true,17.1f,1799,700,1));
+  assert(impact.check(true,17,1800,700,1));
+  assert(batchResult(17-bowlStart,12,1,8)==BatchResult::Continue);
   assert(!validScaleCalibration(INT32_MIN,100));
   assert(!validScaleCalibration(10,0));
   assert(!validScaleCalibration(10,NAN));
   assert(validScaleCalibration(100000,-400));
   assert(gramsFromRaw(90000,100000,-400)==25);
   assert(gramsFromRaw(100000,100000,-400)==0);
-  assert(batchResult(NAN,3,3,0.25f)==BatchResult::WrongDirection);
-  assert(batchResult(1,NAN,3,0.25f)==BatchResult::WrongDirection);
   StableWeightWindow weight;
   assert(!weight.check(true,10,1000,700,1));
   assert(!weight.check(true,10.2f,1699,700,1));

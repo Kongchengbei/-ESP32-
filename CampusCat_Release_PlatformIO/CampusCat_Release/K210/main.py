@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-#  文件名：4.6_Object_Detect.py
-#  版本：V2.0
-#  author: zhulin
-# 说明：CanMv K210 YOLO模型物体识别实验
-#####################################################
+
 import sensor, image, time, lcd
 from maix import KPU
 import gc

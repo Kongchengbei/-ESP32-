@@ -13,14 +13,12 @@ enum class WeighMode { Unset, CatchGain, HopperLoss };
 inline float delivered(WeighMode mode,float before,float after) {
   return mode==WeighMode::HopperLoss ? before-after : after-before;
 }
-enum class BatchResult { WrongDirection, NoFlow, Complete, Continue };
-inline BatchResult batchResult(float batch,float total,float target,float minimum) {
-  if(!isfinite(batch) || !isfinite(total)) return BatchResult::WrongDirection;
-  if(batch< -minimum || total< -minimum) return BatchResult::WrongDirection;
-  // Overshoot ends this dose as well; there is no further gate pulse.
+enum class BatchResult { Invalid, Complete, Limit, Continue };
+// Only the settled gain since the first opening counts toward the dose.
+inline BatchResult batchResult(float total,float target,uint8_t batches,uint8_t limit) {
+  if(!isfinite(total) || !isfinite(target)) return BatchResult::Invalid;
   if(total>=target) return BatchResult::Complete;
-  if(batch<minimum) return BatchResult::NoFlow;
-  return BatchResult::Continue;
+  return batches>=limit ? BatchResult::Limit : BatchResult::Continue;
 }
 
 // Require a whole stable interval, including the drift of the averaged readings.
