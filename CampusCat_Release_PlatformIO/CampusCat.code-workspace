@@ -1,0 +1,9 @@
+{
+  "folders": [
+    { "path": "CampusCat_Release/ESP32" },
+    { "path": "CampusCat_Release/K210" }
+  ],
+  "extensions": {
+    "recommendations": ["platformio.platformio-ide"]
+  }
+}
